@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0b14">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Radio</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icons/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4.5" height="14" rx="1.2"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.2"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 6h2v12H6zM20 6.2v11.6a.8.8 0 0 1-1.27.65l-8.1-5.8a.8.8 0 0 1 0-1.3l8.1-5.8A.8.8 0 0 1 20 6.2z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M16 6h2v12h-2zM4 6.2v11.6a.8.8 0 0 0 1.27.65l8.1-5.8a.8.8 0 0 0 0-1.3l-8.1-5.8A.8.8 0 0 0 4 6.2z"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" class="stroke"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM16 9.5l5 5M21 9.5l-5 5" class="stroke"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6 12h12" class="stroke"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M6 12h12M12 6v12" class="stroke"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.6-5.9M20 4v5h-5" class="stroke"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5s-7.5-4.6-7.5-10A4.4 4.4 0 0 1 12 7.6a4.4 4.4 0 0 1 7.5 2.9c0 5.4-7.5 10-7.5 10z"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-4-4L4 16zM13.5 6.5l4 4" class="stroke"/></symbol>
+</svg>
+
+<div class="bg" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="brand">
+    <h1>Radio</h1>
+    <p id="subtitle">Akashvani and your own stations</p>
+  </div>
+  <div class="seg" role="tablist" aria-label="Station groups">
+    <button id="tab-air" role="tab" aria-selected="true">Akashvani</button>
+    <button id="tab-my" role="tab" aria-selected="false">My Stations</button>
+  </div>
+  <button id="btn-refresh" class="icon-btn" title="Refresh stations" aria-label="Refresh stations">
+    <svg class="ic"><use href="#i-refresh"/></svg>
+  </button>
+</header>
+
+<div id="banner" class="banner" role="alert" hidden>
+  <span id="banner-text"></span>
+  <button id="banner-refresh" class="link-btn">Refresh now</button>
+</div>
+
+<section class="filters">
+  <input id="search" type="search" placeholder="Search stations" autocomplete="off" aria-label="Search stations">
+  <div class="row" id="air-filters">
+    <select id="f-state" aria-label="State"></select>
+    <select id="f-lang" aria-label="Language"></select>
+  </div>
+  <div class="row">
+    <button id="chip-fav" class="chip" aria-pressed="false">&#9733; Favourites</button>
+    <span id="my-tools" class="row" hidden>
+      <button id="btn-add" class="chip accent">+ Add station</button>
+      <button id="btn-export" class="chip">Export</button>
+      <button id="btn-import" class="chip">Import</button>
+      <input id="file-import" type="file" accept="application/json,.json" hidden>
+    </span>
+  </div>
+</section>
+
+<main id="grid" class="grid"></main>
+<p id="empty" class="empty" hidden></p>
+<p class="foot" id="foot"></p>
+
+<footer class="player" id="player">
+  <div class="p-info">
+    <img id="p-logo" class="logo" alt="" referrerpolicy="no-referrer" src="/icons/icon-192.png">
+    <div class="p-text">
+      <div id="p-name" class="p-name">Pick a station</div>
+      <div class="p-status"><span id="p-live" class="live" hidden>LIVE</span><span id="p-msg">Nothing playing</span></div>
+    </div>
+  </div>
+  <div class="p-ctl">
+    <button id="b-prev" class="icon-btn" aria-label="Previous station" title="Previous (Left arrow)"><svg class="ic"><use href="#i-prev"/></svg></button>
+    <button id="b-play" class="icon-btn big" aria-label="Play" title="Play / pause (Space)"><svg class="ic"><use id="u-play" href="#i-play"/></svg></button>
+    <button id="b-next" class="icon-btn" aria-label="Next station" title="Next (Right arrow)"><svg class="ic"><use href="#i-next"/></svg></button>
+  </div>
+  <div class="p-vol">
+    <button id="b-mute" class="icon-btn" aria-label="Mute" title="Mute (M)"><svg class="ic"><use id="u-mute" href="#i-vol"/></svg></button>
+    <span id="vol-group" class="vol-group">
+      <button id="b-voldown" class="icon-btn sm" aria-label="Volume down" title="Volume down (Down arrow)"><svg class="ic"><use href="#i-minus"/></svg></button>
+      <input id="vol" type="range" min="0" max="100" step="1" value="80" aria-label="Volume">
+      <button id="b-volup" class="icon-btn sm" aria-label="Volume up" title="Volume up (Up arrow)"><svg class="ic"><use href="#i-plus"/></svg></button>
+    </span>
+    <button id="b-sleep" class="icon-btn" aria-label="Sleep timer" title="Sleep timer"><svg class="ic"><use href="#i-moon"/></svg><span id="sleep-left" class="sleep-left"></span></button>
+  </div>
+  <div id="p-err" class="p-err" role="alert" hidden>
+    <span id="p-errtext"></span>
+    <button id="b-retry" class="chip accent">Retry</button>
+  </div>
+  <div id="sleep-menu" class="menu" hidden>
+    <button data-min="15">15 minutes</button>
+    <button data-min="30">30 minutes</button>
+    <button data-min="45">45 minutes</button>
+    <button data-min="60">1 hour</button>
+    <button data-min="90">1.5 hours</button>
+    <button data-min="120">2 hours</button>
+    <button data-min="0">Off</button>
+  </div>
+</footer>
+
+<dialog id="dlg-edit" class="dlg">
+  <form id="form-edit" method="dialog" autocomplete="off">
+    <h2 id="edit-title">Add station</h2>
+    <label>Name<input id="e-name" type="text" maxlength="80" required></label>
+    <label>Stream URL<input id="e-url" type="url" required placeholder="https://stream.example.com/live"></label>
+    <label>Logo URL (optional)<input id="e-logo" type="url" placeholder="https://example.com/logo.png"></label>
+    <p class="hint">MP3, AAC or HLS (.m3u8). http and https only. It plays straight from the address, not through this app.</p>
+    <div class="test-row">
+      <button type="button" id="e-test" class="chip">&#9654; Test</button>
+      <span id="e-test-msg" class="test-msg"></span>
+    </div>
+    <p id="e-error" class="form-error" hidden></p>
+    <div class="dlg-actions">
+      <button type="button" id="e-delete" class="chip danger" hidden>Delete</button>
+      <span class="spacer"></span>
+      <button type="button" id="e-cancel" class="chip">Cancel</button>
+      <button type="submit" id="e-save" class="chip accent">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="dlg-import" class="dlg">
+  <h2>Import stations</h2>
+  <p id="import-info"></p>
+  <div class="dlg-actions">
+    <button type="button" id="i-cancel" class="chip">Cancel</button>
+    <span class="spacer"></span>
+    <button type="button" id="i-replace" class="chip danger">Replace my list</button>
+    <button type="button" id="i-merge" class="chip accent">Add to my list</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" hidden></div>
+<audio id="audio" preload="none"></audio>
+<script src="/vendor/hls.min.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

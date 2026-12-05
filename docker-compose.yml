@@ -1,0 +1,29 @@
+# Build and run on any Docker host (for example your PC):
+#   docker compose up -d --build        then open http://localhost:9082
+# For TrueNAS use deploy/truenas-app.yaml instead (it uses an image you loaded, not a build).
+services:
+  online-radio:
+    build: .
+    image: online-radio:1.2
+    restart: unless-stopped
+    user: "568:568"
+    ports:
+      - "9082:8000"
+    environment:
+      TZ: Etc/UTC
+      # RADIO_SOURCE_URL: https://akashvani.gov.in/radio/live.php
+      # RADIO_REFRESH_HOURS: "6"
+    volumes:
+      - radio-data:/data           # cached station list and My Stations survive updates
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.server", "--health"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 10s
+volumes:
+  radio-data:

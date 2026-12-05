@@ -1,0 +1,35 @@
+# Online radio on TrueNAS SCALE (24.10 or newer).
+# Apps > Discover Apps > Custom App > "Install via YAML", and paste this. Change the folder path and time zone to yours.
+# The same file also works with:  docker compose -f truenas-app.yaml up -d
+x-portals:                                 # gives the app a "Web UI" button on the TrueNAS Apps page
+  - name: Web UI
+    scheme: http                           # https if you set TLS_CERT (see DEPLOY-TRUENAS.md)
+    host: 0.0.0.0                          # TrueNAS replaces this with the address you use to open TrueNAS itself
+    port: 9082                             # the left side of "9082:8000" below
+    path: /
+services:
+  online-radio:
+    image: online-radio:1.2                # the image you built / loaded (see DEPLOY-TRUENAS.md, step 2)
+    pull_policy: never                     # it exists only on this NAS, so never try to download it
+    restart: unless-stopped
+    user: "568:568"                        # TrueNAS "apps" user; it needs Modify access to the data folder
+    ports:
+      - "9082:8000"                        # open http://<NAS-IP>:9082
+    environment:
+      TZ: Etc/UTC                          # your time zone
+      # RADIO_SOURCE_URL: https://akashvani.gov.in/radio/live.php   # change only if the site moves its page
+      # RADIO_REFRESH_HOURS: "6"
+      # TLS_CERT: web.crt                  # HTTPS: certificate and key are files in the data folder
+      # TLS_KEY: web.key
+    volumes:
+      - /mnt/tank/apps/online-radio/data:/data     # cached station list and My Stations
+    deploy:
+      resources:
+        limits:
+          memory: 192M                     # the app normally uses 40-60 MB
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.server", "--health"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 10s

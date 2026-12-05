@@ -1,0 +1,5 @@
+# Send only what the image needs, so saved data, tests and the page sample can never end up in it.
+*
+!requirements.txt
+!app/*.py
+!static/**

@@ -1,0 +1,234 @@
+"""HTTP-level tests: API, My Stations calls, static files, and the stream proxy rules."""
+import json
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import requests
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import proxy  # noqa: E402
+from app.config import Config  # noqa: E402
+from app.server import App, build_server  # noqa: E402
+
+SAMPLE = (Path(__file__).resolve().parent / "fixtures" / "sample_live.html").read_text(encoding="utf-8")
+H = {"X-Radio": "1"}
+
+
+class FakeResp:
+    def __init__(self, body=b"", status=200, ctype="audio/aac", headers=None):
+        self.status_code = status
+        self.headers = {"Content-Type": ctype, **(headers or {})}
+        if body and "Content-Length" not in self.headers:
+            self.headers["Content-Length"] = str(len(body))
+        self._body = body
+
+    def iter_content(self, n):
+        for i in range(0, len(self._body), n):
+            yield self._body[i:i + n]
+
+    def close(self):
+        pass
+
+
+class ServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cfg = Config(data_dir=Path(cls.tmp.name), host="127.0.0.1", port=0)
+        cls.app = App(cfg, fetcher=lambda url: SAMPLE)
+        cls.app.stations.refresh("startup")
+        cls.httpd = build_server(cls.app, "127.0.0.1", 0)
+        cls.base = "http://127.0.0.1:%d" % cls.httpd.server_address[1]
+        cls.sess = requests.Session()
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.sess.close()
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        proxy._ok.clear()                      # the "host is public" memory must not leak between tests
+
+    def get(self, path, **kw):
+        # A Session, because some tests patch requests.get (used by the proxy) for the whole module.
+        return self.sess.get(self.base + path, timeout=10, **kw)
+
+    # ----- API -----
+    def test_stations_health(self):
+        d = self.get("/api/stations").json()
+        self.assertEqual(d["meta"]["count"], 9)
+        self.assertEqual(d["meta"]["source_host"], "akashvani.gov.in")
+        h = self.get("/api/health").json()
+        self.assertTrue(h["ok"])
+        self.assertEqual(h["stations"], 9)
+        self.assertGreaterEqual(h["my_stations"], 3)
+
+    def test_security_headers_on_every_kind_of_answer(self):
+        for path in ("/", "/api/stations", "/nope"):
+            r = self.get(path)
+            self.assertIn("default-src 'self'", r.headers["Content-Security-Policy"], path)
+            self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
+
+    def test_refresh_needs_the_header_and_returns_the_list(self):
+        self.assertEqual(requests.post(self.base + "/api/refresh", timeout=10).status_code, 403)
+        r = requests.post(self.base + "/api/refresh?reason=playfail", headers=H, timeout=10)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(r.json()["status"], ("ok", "throttled"))
+        self.assertEqual(r.json()["meta"]["count"], 9)
+
+    def test_manual_refresh_twice_gives_429(self):
+        requests.post(self.base + "/api/refresh", headers=H, timeout=10)
+        r = requests.post(self.base + "/api/refresh", headers=H, timeout=10)
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(r.json()["status"], "throttled")
+
+    # ----- My Stations -----
+    def test_my_stations_flow(self):
+        base = self.base + "/api/my"
+        self.assertEqual(requests.post(base, json={"name": "x", "url": "https://a.b/c"}, timeout=10).status_code, 403)
+        r = requests.post(base, json={"name": "Test FM", "url": "https://a.b/live.m3u8"}, headers=H, timeout=10)
+        self.assertEqual(r.status_code, 201)
+        sid = r.json()["id"]
+        r = requests.put("%s/%s" % (base, sid), json={"name": "Test FM 2", "url": "http://a.b/live"}, headers=H, timeout=10)
+        self.assertEqual(r.json()["url"], "http://a.b/live")
+        bad = requests.post(base, json={"name": "Bad", "url": "ftp://a.b/x"}, headers=H, timeout=10)
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("http", bad.json()["error"])
+        self.assertTrue(any(s["id"] == sid for s in self.get("/api/my").json()["stations"]))
+        exp = self.get("/api/my/export")
+        self.assertIn("attachment", exp.headers["Content-Disposition"])
+        self.assertEqual(exp.json()["format"], "online-radio-my-stations")
+        self.assertEqual(requests.delete("%s/%s" % (base, sid), headers=H, timeout=10).status_code, 200)
+        self.assertEqual(requests.delete("%s/%s" % (base, sid), headers=H, timeout=10).status_code, 404)
+
+    def test_import_endpoint(self):
+        r = requests.post(self.base + "/api/my/import", json={"stations": [{"name": "Imp", "url": "https://i.example/s"}]},
+                          headers=H, timeout=10)
+        self.assertEqual(r.json()["added"], 1)
+        r = requests.post(self.base + "/api/my/import", data="not json", headers=dict(H, **{"Content-Type": "application/json"}),
+                          timeout=10)
+        self.assertEqual(r.status_code, 400)
+
+    def test_my_station_urls_never_go_through_the_proxy(self):
+        # A My Station address is not a station-list host, so the proxy refuses it.
+        requests.post(self.base + "/api/my", json={"name": "Z", "url": "https://stream.zeno.fm/zzz"}, headers=H, timeout=10)
+        self.assertEqual(self.get("/hls/stream.zeno.fm/zzz").status_code, 403)
+
+    # ----- static -----
+    def test_static_files_and_traversal(self):
+        self.assertIn("<title>Radio</title>", self.get("/").text)
+        self.assertEqual(self.get("/manifest.webmanifest").headers["Content-Type"].split(";")[0], "application/manifest+json")
+        self.assertEqual(self.get("/vendor/hls.min.js").status_code, 200)
+        self.assertEqual(self.get("/sw.js").headers["Service-Worker-Allowed"], "/")
+        for bad in ("/..%2fapp%2fserver.py", "/%2e%2e/app/server.py", "/static/../app/server.py"):
+            self.assertEqual(requests.get(self.base + bad, timeout=10).status_code, 404, bad)
+
+    # ----- proxy rules -----
+    def test_proxy_refuses_hosts_that_are_not_in_the_list(self):
+        for host in ("example.com", "127.0.0.1", "169.254.169.254", "localhost:9"):
+            r = self.get("/hls/%s/x.m3u8" % host)
+            self.assertEqual(r.status_code, 403, host)
+
+    def test_proxy_refuses_non_public_addresses(self):
+        with mock.patch.object(proxy, "resolve", return_value=["0.0.0.0"]):
+            r = self.get("/hls/radio.wavespb.com/live/1f781b48497e67d3/1f781b48497e67d3.m3u8")
+        self.assertEqual(r.status_code, 502)
+        self.assertIn("DNS filter", r.json()["error"])
+        with mock.patch.object(proxy, "resolve", return_value=["192.168.1.5"]):
+            self.assertEqual(self.get("/hls/radio.wavespb.com/live/x/x.m3u8").status_code, 502)
+
+    def test_proxy_rewrites_playlists_and_passes_segments(self):
+        playlist = (b"#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://radio.wavespb.com/k/key.bin\"\n"
+                    b"#EXTINF:6,\nseg1.aac\n#EXTINF:6,\nhttps://radio.wavespb.com/live/x/seg2.aac\n"
+                    b"#EXTINF:6,\nhttps://evil.example/seg3.aac\n")
+        public = ["93.184.216.34"]
+        with mock.patch.object(proxy, "resolve", return_value=public), \
+                mock.patch.object(proxy._session, "get", return_value=FakeResp(playlist, ctype="application/x-mpegURL")):
+            r = self.get("/hls/radio.wavespb.com/live/x/x.m3u8")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["Content-Type"], "application/vnd.apple.mpegurl")
+        text = r.text
+        self.assertIn("/hls/radio.wavespb.com/live/x/seg1.aac", text)      # relative becomes a proxy path
+        self.assertIn("/hls/radio.wavespb.com/live/x/seg2.aac", text)     # absolute allowed host goes via proxy
+        self.assertIn('URI="/hls/radio.wavespb.com/k/key.bin"', text)
+        self.assertIn("https://evil.example/seg3.aac", text)               # not rewritten, so the browser cannot use it
+        with mock.patch.object(proxy, "resolve", return_value=public), \
+                mock.patch.object(proxy._session, "get", return_value=FakeResp(b"\x00\x01" * 100)) as g:
+            r = self.get("/hls/radio.wavespb.com/live/x/seg1.aac")
+        self.assertEqual(r.content, b"\x00\x01" * 100)
+        self.assertEqual(g.call_args.kwargs.get("allow_redirects"), False)
+        self.assertNotIn("verify", g.call_args.kwargs)                     # certificate checking stays at the default (on)
+
+    def test_segment_mislabelled_as_playlist_is_passed_through_untouched(self):
+        ts = bytes([0x47, 0x40, 0x00, 0x10]) + bytes(range(256)) * 3        # binary, not valid UTF-8 text
+        fake = FakeResp(ts, ctype="application/vnd.apple.mpegurl")
+        with mock.patch.object(proxy, "resolve", return_value=["93.184.216.34"]), \
+                mock.patch.object(proxy._session, "get", return_value=fake):
+            r = self.get("/hls/radio.wavespb.com/live/x/seg-1.ts")
+        self.assertEqual(r.content, ts)
+        self.assertEqual(r.headers["Content-Type"], "video/mp2t")
+
+    def test_playlist_is_found_by_content_even_without_m3u8_name(self):
+        fake = FakeResp(b"#EXTM3U\nseg.ts\n", ctype="text/plain")
+        with mock.patch.object(proxy, "resolve", return_value=["93.184.216.34"]), \
+                mock.patch.object(proxy._session, "get", return_value=fake):
+            r = self.get("/hls/radio.wavespb.com/live/x/playlist")
+        self.assertEqual(r.headers["Content-Type"], "application/vnd.apple.mpegurl")
+
+    def test_proxy_follows_a_cdn_handoff_and_remembers_the_host(self):
+        public = ["93.184.216.34"]
+        redirect = FakeResp(status=302, headers={"Location": "https://cdn.example/x/x.m3u8"})
+        playlist = FakeResp(b"#EXTM3U\nseg.aac\nhttps://cdn.example/x/seg2.aac\n", ctype="application/vnd.apple.mpegurl")
+        with mock.patch.object(proxy, "resolve", return_value=public), \
+                mock.patch.object(proxy._session, "get", side_effect=[redirect, playlist]) as g:
+            r = self.get("/hls/radio.wavespb.com/live/x/x.m3u8")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(g.call_args_list[1].args[0], "https://cdn.example/x/x.m3u8")
+        self.assertIn("/hls/cdn.example/x/seg2.aac", r.text)             # absolute link on the learned host goes via proxy
+        # the learned host can now be asked for directly (segments); an unrelated host still cannot
+        with mock.patch.object(proxy, "resolve", return_value=public), \
+                mock.patch.object(proxy._session, "get", return_value=FakeResp(b"\x01" * 10)):
+            self.assertEqual(self.get("/hls/cdn.example/x/seg.aac").status_code, 200)
+        self.assertEqual(self.get("/hls/other.example/x/seg.aac").status_code, 403)
+
+    def test_proxy_redirect_rules(self):
+        public = ["93.184.216.34"]
+        for location, status in (("http://evil.example/x.m3u8", 403), ("https://evil.example/x.m3u8", 502)):
+            redirect = FakeResp(status=302, headers={"Location": location})
+            # the second host resolves to a home-network address, so https://evil.example must be refused
+            answers = iter([public, ["192.168.1.9"]])
+            proxy._ok.clear()                  # so both lookups really happen
+            with mock.patch.object(proxy, "resolve", side_effect=lambda n, pt: next(answers)), \
+                    mock.patch.object(proxy._session, "get", return_value=redirect):
+                r = self.get("/hls/radio.wavespb.com/live/x/x.m3u8")
+            self.assertEqual(r.status_code, status, location)
+        loop = FakeResp(status=302, headers={"Location": "https://loop.example/a"})
+        with mock.patch.object(proxy, "resolve", return_value=public), mock.patch.object(proxy._session, "get", return_value=loop):
+            self.assertEqual(self.get("/hls/radio.wavespb.com/live/x/x.m3u8").status_code, 502)       # too many hops
+
+    def test_proxy_is_get_only(self):
+        r = requests.post(self.base + "/hls/radio.wavespb.com/x.m3u8", headers=H, timeout=10)
+        self.assertEqual(r.status_code, 404)
+
+
+class ProxyUnitTests(unittest.TestCase):
+    def test_rewrite_leaves_comments_and_blank_lines(self):
+        out = proxy.rewrite_playlist("#EXTM3U\n\n#EXT-X-VERSION:3\nseg.ts\n", "https://h.example/a/b.m3u8", {"h.example"})
+        self.assertEqual(out, "#EXTM3U\n\n#EXT-X-VERSION:3\n/hls/h.example/a/seg.ts\n")
+
+    def test_relative_links_follow_the_final_address_after_a_redirect(self):
+        # playlist reached at the CDN address: its relative segment names must point at the CDN, not the first host
+        out = proxy.rewrite_playlist("#EXTM3U\n#EXTINF:8,\nseg-1.ts\n", "https://cdn.example/id/id.m3u8",
+                                     {"radio.example", "cdn.example"})
+        self.assertIn("\n/hls/cdn.example/id/seg-1.ts\n", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

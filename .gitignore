@@ -1,0 +1,42 @@
+# Secrets and personal settings
+.env
+.env.*
+!.env.example
+*.local.md
+*.local.yaml
+
+# Certificates and keys
+*.crt
+*.cer
+*.pem
+*.key
+
+# Saved data created at run time (cached station list, My Stations and its backups)
+data/
+.localdata/
+.localdata.log
+stations.json
+my_stations.json
+my_stations.damaged
+my-stations*.json
+*.log
+
+# Full copy of the Akashvani page (large). The small sample in tests/fixtures/ is kept.
+tests/fixtures/live_full.html
+
+# Image files for the NAS
+*.tar
+
+# Builds and Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Editors and operating system
+.vscode/
+.idea/
+.claude/*
+!.claude/skills/
+.DS_Store
+Thumbs.db
+desktop.ini
