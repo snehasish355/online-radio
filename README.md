@@ -92,6 +92,39 @@ Plain MP3/AAC addresses do not have the CORS limit.
 trigger them. The page runs under a strict Content Security Policy: no inline code, and station text is only
 ever set as text.
 
+## Dashboard: show what is playing (Homarr)
+
+While a station plays, the page reports the station and song to the server every 20 seconds. The server answers a
+small, read-only part of the Subsonic API, so a **Navidrome** integration can show it.
+
+In Homarr, add a Navidrome integration with the address `http://<nas-ip>:9082`. Any user name and password will do:
+they are ignored and are not written to the log.
+
+| Call | Answer |
+|---|---|
+| `GET /rest/getNowPlaying.view` | One entry per player: `title` (song, or station if no song), `artist` (station), `album` "Radio", `username` "radio", `playerName` |
+| `GET /rest/ping.view`, `getArtists.view`, `getAlbumList2.view` | Status `ok` and version `1.16.1` only |
+
+This is not a music server: there is nothing to browse or play through these calls. The entries live in memory only,
+disappear 60 seconds after the last report (at once on stop or error), and at most 20 players are kept.
+Anyone who can open the app can read them. Each tab is its own player. Closing a tab removes its entry; after a reload the old one can stay for up to 60 seconds.
+
+### Custom widget with the station logo
+
+To have Claude set it up with you, paste the prompt in [HOMARR-WIDGET-PROMPT.md](HOMARR-WIDGET-PROMPT.md).
+
+A Homarr custom widget can read `http://<nas-ip>:9082/api/now-playing`:
+
+```json
+{"count": 1, "players": [{"station": "Red FM", "song": "", "logo": "https://...", "player": "player-ad19", "state": "playing"}]}
+```
+
+`state` is `playing`, `muted` (playing with the sound off) or `paused`. A paused player stays listed while its page is
+open. In the Subsonic list the title ends with "(muted)" or "(paused)". A widget should loop over all of `players`, one per tab, browser or device.
+`song` and `logo` can be empty. `logo` is only ever an `http` or `https` address (up to 2000 characters), and it
+points at the station owner's server, so whatever shows it loads it from there. Entries expire after 60 seconds,
+the same as above. `player` is a short name; the full player ID is never given out.
+
 ## API
 
 | Call | What |
@@ -101,6 +134,8 @@ ever set as text.
 | `GET /api/health` | Status for monitoring; the container health check only tests that the port answers |
 | `GET /api/my`, `POST /api/my`, `PUT /api/my/<id>`, `DELETE /api/my/<id>` | My Stations |
 | `GET /api/my/export`, `POST /api/my/import[?mode=replace]` | Backup file |
+| `POST /api/now-playing` | The page reports `{playerId, station, song, logo, paused, muted}`, or `{playerId, stopped: true}` |
+| `GET /api/now-playing` | `{"count": n, "players": [{"station", "song", "logo", "player", "state"}]}` |
 
 POST, PUT and DELETE need the header `X-Radio: 1`.
 

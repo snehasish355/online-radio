@@ -1,5 +1,7 @@
 """HTTP-level tests: API, My Stations calls, static files, and the stream proxy rules."""
+import io
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -10,7 +12,7 @@ from unittest import mock
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import proxy  # noqa: E402
+from app import proxy, server  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.server import App, build_server  # noqa: E402
 
@@ -213,9 +215,146 @@ class ServerTests(unittest.TestCase):
         with mock.patch.object(proxy, "resolve", return_value=public), mock.patch.object(proxy._session, "get", return_value=loop):
             self.assertEqual(self.get("/hls/radio.wavespb.com/live/x/x.m3u8").status_code, 502)       # too many hops
 
+    def test_now_playing_report_shows_up_in_subsonic_form(self):
+        body = {"playerId": "0123456789abcdef", "station": "Red FM", "song": "A Song"}
+        self.assertEqual(requests.post(self.base + "/api/now-playing", json=body, timeout=10).status_code, 403)
+        self.assertEqual(requests.post(self.base + "/api/now-playing", json=body, headers=H, timeout=10).status_code, 200)
+        self.assertEqual(requests.post(self.base + "/api/now-playing", json={}, headers=H, timeout=10).status_code, 400)
+        r = self.get("/rest/getNowPlaying.view?u=someone&p=secret&f=json")
+        reply = r.json()["subsonic-response"]
+        self.assertEqual((reply["status"], reply["version"]), ("ok", "1.16.1"))
+        entry = reply["nowPlaying"]["entry"][0]
+        self.assertEqual((entry["title"], entry["artist"]), ("A Song", "Red FM"))
+        requests.post(self.base + "/api/now-playing", json={"playerId": body["playerId"], "stopped": True},
+                      headers=H, timeout=10)
+        self.assertEqual(self.get("/rest/getNowPlaying.view").json()["subsonic-response"]["nowPlaying"], {"entry": []})
+
+    def test_get_now_playing_for_a_widget(self):
+        pid = "fedcba9876543210"
+        body = {"playerId": pid, "station": "Ankora", "song": "A Song", "logo": "https://img.example/a.png"}
+        requests.post(self.base + "/api/now-playing", json=body, headers=H, timeout=10)
+        r = self.get("/api/now-playing")
+        self.assertNotIn(pid, r.text)
+        d = r.json()
+        self.assertEqual(d["count"], 1)
+        self.assertEqual({k: d["players"][0][k] for k in ("station", "song", "logo")},
+                         {k: body[k] for k in ("station", "song", "logo")})
+        entry = self.get("/rest/getNowPlaying.view").json()["subsonic-response"]["nowPlaying"]["entry"][0]
+        self.assertEqual((entry["title"], entry["playerName"]), ("A Song", d["players"][0]["player"]))
+        requests.post(self.base + "/api/now-playing", json={"playerId": pid, "stopped": True}, headers=H, timeout=10)
+        self.assertEqual(self.get("/api/now-playing").json(), {"count": 0, "players": []})
+
+    def test_other_subsonic_calls_give_status_and_version_only(self):
+        for name in ("ping", "getArtists", "getAlbumList2"):
+            r = self.get("/rest/%s.view?u=a&p=b" % name)
+            self.assertEqual(r.json(), {"subsonic-response": {"status": "ok", "version": "1.16.1"}}, name)
+        self.assertEqual(self.get("/rest/getSong.view").status_code, 404)
+
+    def test_subsonic_credentials_are_never_logged(self):
+        log = io.StringIO()
+        with mock.patch.object(server.sys, "stderr", log):
+            self.get("/rest/ping.view?u=zz-user&p=zz-secret")
+            self.get("/rest/nothing.view?u=zz-user&p=zz-secret")
+            requests.post(self.base + "/rest/ping.view?p=zz-secret", timeout=10)
+            requests.put(self.base + "/rest/ping.view?p=zz-secret", timeout=10)
+            host, port = self.base.split("//")[1].split(":")
+            for line in (b"GET /rest/ping.view?p=zz-secret extra words HTTP/1.1", b"BOGUS /rest/ping.view?p=zz-secret"):
+                with socket.create_connection((host, int(port)), timeout=5) as s:
+                    s.sendall(line + b"\r\n\r\n")
+                    while s.recv(4096):
+                        pass
+        self.assertIn("/rest/ping.view", log.getvalue())
+        self.assertNotIn("zz-", log.getvalue())
+
     def test_proxy_is_get_only(self):
         r = requests.post(self.base + "/hls/radio.wavespb.com/x.m3u8", headers=H, timeout=10)
         self.assertEqual(r.status_code, 404)
+
+
+class NowPlayingStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.store = server.NowPlaying(clock=lambda: self.now)
+
+    def report(self, pid="player-aaaa", station="Red FM", song=""):
+        self.store.report({"playerId": pid, "station": station, "song": song})
+
+    def test_title_is_the_song_or_else_the_station(self):
+        self.report()
+        e = self.store.entries()[0]
+        self.assertEqual((e["title"], e["artist"], e["album"], e["username"]), ("Red FM", "Red FM", "Radio", "radio"))
+        self.report(song="A Song")
+        self.assertEqual([x["title"] for x in self.store.entries()], ["A Song"])
+        self.assertEqual(self.store.entries()[0]["playerName"], e["playerName"])
+
+    def test_entries_expire_after_60_seconds(self):
+        self.report()
+        self.now += 59
+        self.assertEqual(len(self.store.entries()), 1)
+        self.now += 1
+        self.assertEqual(self.store.entries(), [])
+
+    def test_stopped_removes_only_that_player(self):
+        self.report("player-aaaa")
+        self.report("player-bbbb", station="Ankora")
+        self.store.report({"playerId": "player-aaaa", "stopped": True})
+        self.assertEqual([x["artist"] for x in self.store.entries()], ["Ankora"])
+
+    def test_at_most_20_players_and_unique_names(self):
+        for i in range(25):
+            self.now += 1
+            self.report("player-%04d" % i, station="S%d" % i)
+        entries = self.store.entries()
+        self.assertEqual(len(entries), 20)
+        self.assertEqual({e["artist"] for e in entries}, {"S%d" % i for i in range(5, 25)})
+        self.assertEqual(len({e["playerName"] for e in entries}), 20)
+
+    def test_players_give_logo_and_short_name_but_never_the_id(self):
+        self.store.report({"playerId": "player-aaaa", "station": "Red FM", "logo": " https://img.example/a.png "})
+        (p,) = self.store.players()
+        self.assertEqual(sorted(p), ["logo", "player", "song", "state", "station"])
+        self.assertEqual((p["station"], p["song"], p["logo"]), ("Red FM", "", "https://img.example/a.png"))
+        self.assertNotIn("player-aaaa", repr(p))
+        self.now += 60
+        self.assertEqual(self.store.players(), [])
+
+    def test_a_paused_player_stays_listed_and_says_so(self):
+        self.report("player-aaaa", station="Ankora")
+        self.store.report({"playerId": "player-bbbb", "station": "Red FM", "song": "A Song", "paused": True})
+        self.assertEqual([(p["station"], p["state"]) for p in self.store.players()],
+                         [("Ankora", "playing"), ("Red FM", "paused")])
+        self.assertEqual([e["title"] for e in self.store.entries()], ["Ankora", "A Song (paused)"])
+        self.report("player-bbbb", station="Red FM")
+        self.assertEqual(self.store.players()[1]["state"], "playing")
+
+    def test_muted_is_a_state_and_paused_wins_over_it(self):
+        body = {"playerId": "player-aaaa", "station": "Red FM", "muted": True}
+        self.store.report(body)
+        self.assertEqual(self.store.players()[0]["state"], "muted")
+        self.assertEqual(self.store.entries()[0]["title"], "Red FM (muted)")
+        self.store.report(dict(body, paused=True))
+        self.assertEqual(self.store.players()[0]["state"], "paused")
+        self.store.report(dict(body, muted=False))
+        self.assertEqual(self.store.players()[0]["state"], "playing")
+
+    def test_only_http_logos_of_limited_length_are_kept(self):
+        for logo in (None, 5, "javascript:alert(1)", "data:image/png;base64,AA", "ftp://h/a.png", "/icons/a.png",
+                     "https://h/a b.png", "http://[bad", "https://h/" + "a" * 2000):
+            self.store.report({"playerId": "player-aaaa", "station": "S", "logo": logo})
+            self.assertEqual(self.store.players()[0]["logo"], "", repr(logo)[:60])
+        self.store.report({"playerId": "player-aaaa", "station": "S", "logo": "http://h/a.png"})
+        self.assertEqual(self.store.players()[0]["logo"], "http://h/a.png")
+
+    def test_bad_reports_are_refused_and_long_text_is_cut(self):
+        for body in (None, [], {}, {"playerId": "short", "station": "x"}, {"playerId": "bad id !!!!", "station": "x"},
+                     {"playerId": "player-aaaa"}, {"playerId": "player-aaaa", "station": 5},
+                     {"playerId": "player-aaaa", "station": "x", "song": ["y"]}):
+            with self.assertRaises(server.ValidationError, msg=repr(body)):
+                self.store.report(body)
+        self.report(station="n" * 500, song="a\r\nb\x00" + "s" * 500)
+        e = self.store.entries()[0]
+        self.assertEqual((len(e["artist"]), len(e["title"])), (200, 200))
+        self.assertTrue(e["title"].startswith("a b s"))
 
 
 class ProxyUnitTests(unittest.TestCase):

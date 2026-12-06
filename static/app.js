@@ -237,6 +237,7 @@
       else if (s === 'blocked') { setMsg('Press play to start'); live(false); }
       S.playing = s === 'playing' || s === 'buffering' && S.playing;
       npSync(s === 'loading' || s === 'buffering' || s === 'playing');
+      if (s === 'playing') repPlaying(); else if (s === 'paused') repPaused(); else if (s !== 'buffering') repStopped();
       $('u-play').setAttribute('href', S.playing || s === 'loading' || s === 'buffering' ? '#i-pause' : '#i-play');
       $('b-play').setAttribute('aria-label', S.playing ? 'Pause' : 'Play');
       markActive(); mediaState();
@@ -245,6 +246,47 @@
     onFail: function (kind, d) { handleFail(kind, d); }
   });
   function setMsg(t) { $('p-msg').textContent = t; $('p-msg').title = t; }
+
+  /* ---------- tell the server what is playing here (shown by dashboards) ---------- */
+  var REPORT_MS = 20000;
+  // A new id for every page, kept in memory only, so two tabs show as two players (a duplicated tab included).
+  var playerId = Array.from(crypto.getRandomValues(new Uint8Array(16)), function (b) { return (b + 256).toString(16).slice(1); }).join('');
+  var repTimer = null, repKey = '', repSent = false, repQueue = Promise.resolve();
+  function repSend(body) {
+    repSent = true;        // one after another, so a "stopped" cannot overtake an earlier report
+    repQueue = repQueue.then(function () { return api('POST', '/api/now-playing', body); }).catch(function () { /* optional */ });
+  }
+  var repBody = null;
+  function repBeat(body) {        // send now if something changed, then repeat so the entry does not expire
+    var key = [body.station, body.song, body.logo, body.paused, body.muted].join('\n');
+    if (repTimer && key === repKey) return;
+    clearInterval(repTimer); repKey = key; repBody = body; repSend(body);
+    repTimer = setInterval(function () { repSend(body); }, REPORT_MS);
+  }
+  function repPlaying() {
+    if (S.cur) repBeat({ playerId: playerId, station: S.cur.name, song: S.np || '', logo: S.cur.logo || '', paused: false, muted: isSilent() });
+  }
+  function repPaused() {          // stays listed, marked as paused, with the last station and song
+    if (repTimer) repBeat(Object.assign({}, repBody, { paused: true }));
+  }
+  function isSilent() { return audio.muted || audio.volume === 0; }
+  audio.addEventListener('volumechange', function () {   // mute button, volume at zero, or the browser's own control
+    if (repTimer) repBeat(Object.assign({}, repBody, { muted: isSilent() }));
+  });
+  function repStopped() {
+    if (!repTimer) return;
+    clearInterval(repTimer); repTimer = null;
+    repSend({ playerId: playerId, stopped: true });
+  }
+
+  // Closing or reloading the page: say so at once. keepalive lets the request outlive the page.
+  window.addEventListener('pagehide', function () {
+    if (!repSent) return;       // even if just stopped: that ordinary request may be cut off by the unload
+    clearInterval(repTimer); repTimer = null;
+    fetch('/api/now-playing', { method: 'POST', keepalive: true, headers: { 'X-Radio': '1', 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ playerId: playerId, stopped: true }) }).catch(function () { /* it expires anyway */ });
+  });
+  window.addEventListener('pageshow', function (e) { if (e.persisted && S.playing) repPlaying(); });
 
   /* ---------- now playing: Zeno stations publish the current song; read it straight from Zeno ---------- */
   var npES = null, npMount = '';
@@ -264,6 +306,7 @@
     S.np = t;
     if (S.playing) setMsg(t || 'Playing');
     if (S.cur) mediaMeta(S.cur);
+    if (repTimer) repPlaying();
   }
   function npSync(active) {
     var mount = active ? zenoMount(S.cur) : '';
@@ -279,7 +322,7 @@
   }
   function live(on) { $('p-live').hidden = !on; $('p-live').classList.toggle('pulse', on); }
   function hideErr() { $('p-err').hidden = true; }
-  function showErr(t) { $('p-errtext').textContent = t; $('p-err').hidden = false; setMsg('Not playing'); live(false); S.playing = false; npSync(false);
+  function showErr(t) { $('p-errtext').textContent = t; $('p-err').hidden = false; setMsg('Not playing'); live(false); S.playing = false; npSync(false); repStopped();
     $('u-play').setAttribute('href', '#i-play'); markActive(); mediaState(); }
 
   function isMixed(st) { return st.kind === 'custom' && location.protocol === 'https:' && /^http:/i.test(st.url); }
@@ -315,7 +358,7 @@
   }
   function handleFail(kind, d) {
     var st = S.cur; if (!st) return;
-    engine.stop();
+    engine.stop(); repStopped();
     var now = Date.now(), canAuto = st.kind === 'akashvani' && (!S.autoTried[st.id] || now - S.autoTried[st.id] > AUTO_GAP_MS);
     var done = function () {
       diagnose(st, explain(st, kind, d)).then(function (msg) { if (S.cur && S.cur.id === st.id) showErr(msg); });
@@ -439,7 +482,7 @@
     var req = editingId ? api('PUT', '/api/my/' + editingId, body) : api('POST', '/api/my', body);
     req.then(function (rec) {
       closeEditor(); toast(editingId ? 'Saved' : 'Station added');
-      if (S.cur && S.cur.id === rec.id) { S.cur = Object.assign({}, S.cur, rec); playerInfo(S.cur); }
+      if (S.cur && S.cur.id === rec.id) { S.cur = Object.assign({}, S.cur, rec); playerInfo(S.cur); if (repTimer && S.playing) repPlaying(); }
       return loadMy();
     }).catch(function (e) { $('e-error').textContent = e.message; $('e-error').hidden = false; });
   }
@@ -448,7 +491,7 @@
     var id = editingId;
     api('DELETE', '/api/my/' + id).then(function () {
       closeEditor(); S.favs.delete(id); store('favs', Array.from(S.favs));
-      if (S.cur && S.cur.id === id) { engine.stop(); S.cur = null; S.playing = false; npSync(false); playerInfo(null); setMsg('Nothing playing'); live(false); }
+      if (S.cur && S.cur.id === id) { engine.stop(); repStopped(); S.cur = null; S.playing = false; npSync(false); playerInfo(null); setMsg('Nothing playing'); live(false); }
       toast('Deleted'); return loadMy();
     }).catch(function (e) { $('e-error').textContent = e.message; $('e-error').hidden = false; });
   }

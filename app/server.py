@@ -3,6 +3,7 @@
   python -m app.server            run the app
   python -m app.server --health   exit 0 when the app answers (used by the container health check)
 """
+import hashlib
 import json
 import mimetypes
 import re
@@ -16,16 +17,107 @@ from urllib.parse import unquote, urlsplit
 
 from . import proxy
 from .config import Config
-from .mystations import MyStations, ValidationError
+from .mystations import MyStations, ValidationError, clean_url
 from .service import StationService
 
-VERSION = "1.2"
+VERSION = "1.6"
 MAX_BODY = 1024 * 1024
+SUBSONIC_VERSION = "1.16.1"
+SUBSONIC_CALLS = ("/rest/ping.view", "/rest/getNowPlaying.view", "/rest/getArtists.view", "/rest/getAlbumList2.view")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https: http: data:; "
        "media-src 'self' blob: data: https: http:; connect-src 'self' https://api.zeno.fm; worker-src 'self' blob:; "
        "manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 mimetypes.add_type("text/javascript", ".js")
+
+
+class NowPlaying:
+    """Who is playing what, for dashboards. Memory only: nothing is saved, and a restart empties it."""
+    TTL = 60                # seconds without a report before a player is forgotten
+    MAX_PLAYERS = 20
+    MAX_TEXT = 200
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._players = {}  # playerId -> {"station", "song", "logo", "paused", "muted", "name", "seen"}
+
+    def _expire(self):
+        limit = self._clock() - self.TTL
+        for pid in [p for p, e in self._players.items() if e["seen"] <= limit]:
+            del self._players[pid]
+
+    @classmethod
+    def _text(cls, value, what):
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            raise ValidationError("%s must be text." % what)
+        value = "".join(c if c.isprintable() else " " for c in value)
+        return " ".join(value.split())[:cls.MAX_TEXT]
+
+    @staticmethod
+    def _logo(value):
+        """An http or https address of limited length, otherwise nothing. A bad logo never refuses the report."""
+        try:
+            return clean_url(value, "Logo URL", required=False)
+        except ValueError:
+            return ""
+
+    def _name(self, pid):
+        """Short and stable for one player, and different from every other current player."""
+        digest = hashlib.sha256(pid.encode("ascii")).hexdigest()
+        taken = {e["name"] for e in self._players.values()}
+        size = 4
+        while "player-" + digest[:size] in taken:
+            size += 1
+        return "player-" + digest[:size]
+
+    def report(self, body):
+        if not isinstance(body, dict):
+            raise ValidationError("Expected a JSON object.")
+        pid = body.get("playerId")
+        if not isinstance(pid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", pid):
+            raise ValidationError("playerId is missing or not valid.")
+        stopped = body.get("stopped") is True
+        station = "" if stopped else self._text(body.get("station"), "station")
+        song = "" if stopped else self._text(body.get("song"), "song")
+        logo = "" if stopped else self._logo(body.get("logo"))
+        if not stopped and not station:
+            raise ValidationError("station is required.")
+        with self._lock:
+            self._expire()
+            if stopped:
+                self._players.pop(pid, None)
+                return
+            old = self._players.get(pid)
+            if old is None and len(self._players) >= self.MAX_PLAYERS:      # full: the quietest one makes room
+                del self._players[min(self._players, key=lambda p: self._players[p]["seen"])]
+            self._players[pid] = {"station": station, "song": song, "logo": logo, "paused": body.get("paused") is True,
+                                  "muted": body.get("muted") is True,
+                                  "seen": self._clock(),
+                                  "name": old["name"] if old else self._name(pid)}
+
+    @staticmethod
+    def _state(e):
+        """"paused" wins over "muted": a muted player that is also paused is not playing at all."""
+        return "paused" if e["paused"] else "muted" if e["muted"] else "playing"
+
+    def players(self):
+        """For a custom dashboard widget. The playerId stays private; "player" is the short name."""
+        with self._lock:
+            self._expire()
+            return [{"station": e["station"], "song": e["song"], "logo": e["logo"], "player": e["name"],
+                     "state": self._state(e)}
+                    for e in self._players.values()]
+
+    def entries(self):
+        """In the shape of Subsonic's getNowPlaying entries."""
+        with self._lock:
+            self._expire()
+            # Subsonic has no field for "paused" or "muted", so the title says it.
+            return [{"title": (e["song"] or e["station"]) + ("" if self._state(e) == "playing" else " (%s)" % self._state(e)), "artist": e["station"], "album": "Radio",
+                     "username": "radio", "playerName": e["name"]} for e in self._players.values()]
 
 
 class App:
@@ -34,6 +126,7 @@ class App:
         self.cfg = cfg
         self.stations = StationService(cfg, fetcher=fetcher)
         self.mine = MyStations(cfg.data_dir)
+        self.now_playing = NowPlaying()
         self.proxy_slots = threading.BoundedSemaphore(24)
         self.started = time.time()
 
@@ -45,7 +138,11 @@ def make_handler(app):
         protocol_version = "HTTP/1.0"
 
         def log_message(self, fmt, *args):
-            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+            message = fmt % args
+            if "/rest/" in message:                 # Subsonic clients put a user name and password in the query
+                message = re.sub(r"\?.*( HTTP/[\d.]+)", r"\1", message)
+                message = message.split("?", 1)[0]  # a malformed request line: drop everything after the "?"
+            sys.stderr.write("%s %s\n" % (self.address_string(), message))
 
         # ----- helpers -----
         def _headers(self, status, ctype, length=None, cache="no-store", extra=None):
@@ -103,6 +200,11 @@ def make_handler(app):
                     self._json(self._health())
                 elif path == "/api/my":
                     self._json({"stations": app.mine.list()})
+                elif path == "/api/now-playing":
+                    players = app.now_playing.players()
+                    self._json({"count": len(players), "players": players})
+                elif path in SUBSONIC_CALLS:
+                    self._subsonic(path)
                 elif path == "/api/my/export":
                     body = json.dumps(app.mine.export(), ensure_ascii=False, indent=1).encode("utf-8")
                     self._headers(200, "application/json; charset=utf-8", len(body),
@@ -130,6 +232,9 @@ def make_handler(app):
                                and reason == "manual" else 200)
                 elif path == "/api/my":
                     self._json(app.mine.add(self._body_json()), 201)
+                elif path == "/api/now-playing":
+                    app.now_playing.report(self._body_json())
+                    self._json({"ok": True})
                 elif path == "/api/my/import":
                     body = self._body_json()
                     mode = "replace" if "mode=replace" in urlsplit(self.path).query else "merge"
@@ -168,6 +273,13 @@ def make_handler(app):
             return {"ok": True, "version": VERSION, "stations": meta["count"], "with_stream": meta["with_stream"],
                     "updated_at": meta["updated_at"], "warning": (meta["warning"] or {}).get("kind"),
                     "my_stations": len(app.mine.list()), "uptime_s": int(time.time() - app.started)}
+
+        def _subsonic(self, path):
+            """Read-only, just enough for a dashboard's Navidrome integration. u, p and other parameters are ignored."""
+            reply = {"status": "ok", "version": SUBSONIC_VERSION}
+            if path == "/rest/getNowPlaying.view":
+                reply["nowPlaying"] = {"entry": app.now_playing.entries()}
+            self._json({"subsonic-response": reply})
 
         def _static(self, path):
             rel = unquote(path).lstrip("/") or "index.html"
