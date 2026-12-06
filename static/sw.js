@@ -1,5 +1,5 @@
 /* Caches only the app shell so it opens fast and can be installed. Never touches /api or /hls (live data). */
-var CACHE = 'radio-shell-v6';
+var CACHE = 'radio-shell-v7';
 var SHELL = ['/', '/style.css', '/app.js', '/manifest.webmanifest', '/vendor/hls.min.js', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon.svg'];
 
 self.addEventListener('install', function (e) {

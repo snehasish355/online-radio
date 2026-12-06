@@ -5,6 +5,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var AUTO_GAP_MS = 10 * 60 * 1000;      // matches the server: one "station failed" refresh per 10 minutes
   var START_TIMEOUT_MS = 20000;
+  var SWITCH_STALL_MS = 8000;            // buffering this long moves a station to its other source
+  var SWITCH_GAP_MS = 15000;             // and not more often than this, so two weak sources do not flip-flop
   var STALL_TIMEOUT_MS = 45000;
   var RESUME_RELOAD_MS = 15000;          // after a longer pause, resuming jumps back to the live edge
 
@@ -41,7 +43,7 @@
     tab: load('tab', 'air'), air: [], my: [], meta: null, cur: null,
     favs: new Set(load('favs', [])),
     f: { state: load('state', 'West Bengal'), lang: load('lang', ''), q: '', fav: load('favOnly', false) },
-    playing: false, autoTried: {}, pausedAt: 0, np: ''
+    playing: false, src: 0, triedSrc: {}, switchedAt: 0, autoTried: {}, pausedAt: 0, np: ''
   };
   var audio = $('audio');
 
@@ -51,9 +53,9 @@
     catch (e) { return false; }
   }
   function Engine(a, hooks) {
-    var self = this, hls = null, startT = null, stallT = null, netRetries = 0, mediaRetried = false, active = false;
+    var self = this, hls = null, startT = null, stallT = null, switchT = null, netRetries = 0, mediaRetried = false, active = false;
     this.audio = a; this.hlsMode = false;
-    function clear() { clearTimeout(startT); clearTimeout(stallT); }
+    function clear() { clearTimeout(startT); clearTimeout(stallT); clearTimeout(switchT); }
     function fail(kind, detail) { if (!active) return; clear(); active = false; hooks.onFail(kind, detail || {}); }
     this.stop = function () {
       active = false; clear();
@@ -97,6 +99,7 @@
     a.addEventListener('waiting', function () {
       if (!active) return; hooks.onState('buffering');
       clearTimeout(stallT); stallT = setTimeout(function () { fail('timeout'); }, STALL_TIMEOUT_MS);
+      clearTimeout(switchT); switchT = setTimeout(function () { if (active && hooks.onStall) hooks.onStall(); }, SWITCH_STALL_MS);
     });
     a.addEventListener('pause', function () { if (active) hooks.onState('paused'); });
     a.addEventListener('ended', function () { fail('ended'); });
@@ -232,7 +235,7 @@
     onState: function (s) {
       if (s === 'loading') { setMsg('Connecting…'); live(false); hideErr(); }
       else if (s === 'buffering') { setMsg('Buffering…'); live(false); }
-      else if (s === 'playing') { setMsg(S.np || 'Playing'); live(true); hideErr(); }
+      else if (s === 'playing') { setMsg(S.np || 'Playing'); live(true); hideErr(); S.triedSrc = {}; }
       else if (s === 'paused') { setMsg('Paused'); live(false); S.pausedAt = Date.now(); }
       else if (s === 'blocked') { setMsg('Press play to start'); live(false); }
       S.playing = s === 'playing' || s === 'buffering' && S.playing;
@@ -243,7 +246,8 @@
       markActive(); mediaState();
       document.title = S.cur && S.playing ? '▶ ' + S.cur.name : 'Radio';
     },
-    onFail: function (kind, d) { handleFail(kind, d); }
+    onFail: function (kind, d) { handleFail(kind, d); },
+    onStall: function () { switchSource(false); }
   });
   function setMsg(t) { $('p-msg').textContent = t; $('p-msg').title = t; }
 
@@ -332,11 +336,26 @@
     $('p-name').textContent = st ? st.name : 'Pick a station';
     setLogo($('p-logo'), st);
   }
-  function playStation(st) {
+  /* Akashvani stations have up to two sources: [0] the app's list (first choice), [1] the website's link.
+     A source that fails to start, or buffers for a while, hands over to the other one, and back again. */
+  function sources(st) { return st.alt ? [st.url, st.alt] : [st.url]; }
+  function srcUrl(st) { var l = sources(st); return l[S.src < l.length ? S.src : 0]; }
+  function switchSource(failed) {
+    var st = S.cur; if (!st || sources(st).length < 2) return false;
+    if (failed) S.triedSrc[S.src] = true;
+    var now = Date.now(), next = 1 - S.src;
+    if (failed ? S.triedSrc[next] : now - S.switchedAt < SWITCH_GAP_MS) return false;
+    S.switchedAt = now; S.src = next;
+    playStation(st, true);
+    setMsg(next === 0 ? 'Buffering. Switched to the app source…' : 'Buffering. Switched to the website source…');
+    return true;
+  }
+  function playStation(st, keepSource) {
+    if (!keepSource) { S.src = 0; S.triedSrc = {}; S.switchedAt = 0; }
     S.cur = st; store('last', st.id); playerInfo(st); hideErr(); mediaMeta(st); markActive();
-    if (!st.stream || !st.url) { engine.stop(); showErr('This station has no stream link on the Akashvani page.'); return; }
+    if (!st.stream || !srcUrl(st)) { engine.stop(); showErr('This station has no stream link on the Akashvani page.'); return; }
     if (isMixed(st)) { engine.stop(); showErr(MIXED_MSG); return; }
-    engine.load(st.url);
+    engine.load(srcUrl(st));
   }
   function explain(st, kind, d) {
     if (st.kind === 'custom') {
@@ -349,7 +368,7 @@
   }
   function diagnose(st, base) {
     if (st.kind === 'custom' || !st.url) return Promise.resolve(base);
-    return fetch(st.url, { cache: 'no-store' }).then(function (r) {
+    return fetch(srcUrl(st), { cache: 'no-store' }).then(function (r) {
       if (r.ok) return base;
       return r.text().then(function (t) {
         try { var j = JSON.parse(t); return base + ' ' + (j.error || ''); } catch (e) { return base; }
@@ -359,6 +378,7 @@
   function handleFail(kind, d) {
     var st = S.cur; if (!st) return;
     engine.stop(); repStopped();
+    if (st.kind === 'akashvani' && switchSource(true)) return;
     var now = Date.now(), canAuto = st.kind === 'akashvani' && (!S.autoTried[st.id] || now - S.autoTried[st.id] > AUTO_GAP_MS);
     var done = function () {
       diagnose(st, explain(st, kind, d)).then(function (msg) { if (S.cur && S.cur.id === st.id) showErr(msg); });
@@ -375,8 +395,8 @@
   function togglePlay() {
     if (!S.cur) { var list = visible().filter(function (s) { return s.stream; }); if (list.length) playStation(list[0]); return; }
     if (S.playing || !audio.paused && audio.src) { engine.pause(); return; }
-    if (audio.src && Date.now() - S.pausedAt < RESUME_RELOAD_MS) { audio.play().catch(function () { playStation(S.cur); }); }
-    else playStation(S.cur);
+    if (audio.src && Date.now() - S.pausedAt < RESUME_RELOAD_MS) { audio.play().catch(function () { playStation(S.cur, true); }); }
+    else playStation(S.cur, true);
   }
   function step(dir) {
     if (!S.cur) return;

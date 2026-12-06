@@ -7,6 +7,7 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
+from . import apk
 from .parser import ParseError, parse_page
 
 MAX_PAGE_BYTES = 6 * 1024 * 1024
@@ -45,7 +46,7 @@ def proxy_path(live_url):
 
 
 class StationService:
-    def __init__(self, cfg, fetcher=None, clock=time.time):
+    def __init__(self, cfg, fetcher=None, clock=time.time, apk_rows=None):
         self.cfg = cfg
         self._fetch = fetcher or (lambda url: fetch_page(url, cfg.user_agent))
         self._clock = clock
@@ -56,6 +57,8 @@ class StationService:
         self._last_attempt = None
         self._error = None                       # {kind, message, at} of the latest failed refresh
         self._hosts = frozenset()
+        self._apk_rows = apk.load_rows() if apk_rows is None else apk_rows
+        self._apk = {}                           # station id -> link from the app's channel list
         self._learned = {}                       # host -> expiry: hosts a listed host redirected to
         self._last_manual = 0.0
         self._last_auto = 0.0
@@ -71,7 +74,7 @@ class StationService:
             self._updated_at = data.get("updated_at")
             self._last_attempt = data.get("last_attempt")
             self._error = data.get("error")
-            self._hosts = self._compute_hosts(stations)
+            self._index(stations)
         except FileNotFoundError:
             pass
         except (ValueError, OSError):
@@ -84,10 +87,11 @@ class StationService:
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, self._file)
 
-    @staticmethod
-    def _compute_hosts(stations):
-        return frozenset(urlsplit(s["live_url"]).netloc.lower() for s in stations
-                         if proxy_path(s.get("live_url", "")))
+    def _index(self, stations):
+        """Pairs the stations with the app's list and works out which hosts the proxy may serve."""
+        self._apk = apk.match(stations, self._apk_rows)
+        links = [s.get("live_url", "") for s in stations] + list(self._apk.values())
+        self._hosts = frozenset(urlsplit(u).netloc.lower() for u in links if proxy_path(u))
 
     # ----- reading -----
     LEARN_SECONDS = 3600
@@ -118,10 +122,14 @@ class StationService:
     def snapshot(self):
         """What /api/stations returns. Stream addresses are the local proxy paths, never the upstream ones."""
         with self._lock:
-            stations = [{"id": s["id"], "name": s["name"], "state": s.get("state", ""),
-                         "languages": s.get("languages", []), "logo": s.get("logo", ""),
-                         "url": proxy_path(s.get("live_url", "")), "kind": "akashvani"}
-                        for s in self._stations]
+            stations = []
+            for s in self._stations:
+                site, app = proxy_path(s.get("live_url", "")), proxy_path(self._apk.get(s["id"], ""))
+                # The app's list is the first choice; the website's link is the other one.
+                first, other = (app, site) if app else (site, "")
+                stations.append({"id": s["id"], "name": s["name"], "state": s.get("state", ""),
+                                 "languages": s.get("languages", []), "logo": s.get("logo", ""),
+                                 "url": first, "alt": other, "kind": "akashvani"})
             for s in stations:
                 s["stream"] = bool(s["url"])
             now = self._clock()
@@ -199,7 +207,7 @@ class StationService:
                               "so it was not used." % (len(new), new_streams, len(old), old_streams))
         with self._lock:
             self._stations = new
-            self._hosts = self._compute_hosts(new)
+            self._index(new)
             self._updated_at = self._last_attempt = self._clock()
             self._error = None
             try:

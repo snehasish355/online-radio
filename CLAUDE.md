@@ -16,7 +16,7 @@ python tools/make_icons.py               # redraw the PNG icons
 
 - Never run, eval or execute script text from the Akashvani page. Parse it as text only (`app/parser.py`).
 - Never turn off certificate verification. The health check only does a TCP connect, so it needs none.
-- The stream proxy serves only hosts in the current Akashvani list. My Stations never use it.
+- The stream proxy serves only hosts in the current Akashvani list and the two bitgravity hosts of `app/apk_channels.csv` (the app's list, tried first; the website's link is the fallback). My Stations never use it.
 - Page code must work under the CSP: no inline scripts or styles; set station text with `textContent`.
 - Add or update a test with each behaviour change. Keep the sample in `tests/fixtures/sample_live.html` small;
   the full page copy `live_full.html` is git-ignored.

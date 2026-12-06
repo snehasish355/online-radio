@@ -74,9 +74,16 @@ or with the refresh button. If the download fails, the page cannot be read, or t
 server allows one such refresh per 10 minutes in total, and the manual button once per 30 seconds, so a dead
 station can never hammer the site.
 
+**Two sources per station.** Most stations have two links for the same programme: one in the Akashvani app's
+channel list (`app/apk_channels.csv`, bundled, on `*.bitgravity.com`) and one on the website. The app's link is
+tried first. If it does not start, or the player buffers for 8 seconds, the player moves to the website's link,
+and back again if that one stalls too (not more often than every 15 seconds). Stations are paired by name and
+state; about 250 of 277 pair up, the rest play from the website link only. The file is not updated by the
+refresh; replace it (same columns: `id,title,location,state,language,link`) and rebuild to change it.
+
 **Stream proxy.** The Akashvani stream hosts send no CORS headers, so browsers cannot read their playlists
 directly. The app therefore relays them at `/hls/<host>/<path>`. It is not an open proxy: https only, GET only,
-only hosts that appear in the current list. A listed host may hand a stream off to a CDN: redirects are followed
+only hosts that appear in the current list (the website's, and the two hosts of the app list). A listed host may hand a stream off to a CDN: redirects are followed
 (3 hops at most, https only) and the target host is remembered for an hour. Every host must resolve to a public
 address, and certificates are verified. The addresses the browser sees are these local paths; the real
 links never leave the server.
@@ -186,6 +193,7 @@ Do not expose the app to the internet (no port forwarding or public tunnel). Kee
 |---|---|
 | `app/parser.py` | Reads the Akashvani page (no script execution) |
 | `app/service.py` | Cache, refresh rules, throttling, warnings |
+| `app/apk.py`, `app/apk_channels.csv` | The app's channel list: the second source of each station |
 | `app/mystations.py` | My Stations storage, validation, import/export |
 | `app/proxy.py` | Restricted stream relay for Akashvani streams |
 | `app/server.py`, `app/config.py` | HTTP server and settings |

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import apk  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.mystations import MyStations, ValidationError  # noqa: E402
 from app.service import FetchError, StationService, proxy_path  # noqa: E402
@@ -39,8 +40,8 @@ class ServiceTests(unittest.TestCase):
             raise self.page
         return self.page
 
-    def svc(self):
-        return StationService(self.cfg, fetcher=self.fetch, clock=self.clock)
+    def svc(self, apk_rows=()):
+        return StationService(self.cfg, fetcher=self.fetch, clock=self.clock, apk_rows=list(apk_rows))
 
     def test_refresh_saves_and_reloads(self):
         s = self.svc()
@@ -149,6 +150,51 @@ class ServiceTests(unittest.TestCase):
         s = self.svc()
         s.refresh("startup")
         self.assertEqual(s.allowed_hosts(), {"radio.wavespb.com", "d3r9rhourdc02u.cloudfront.net"})
+
+    ROWS = [
+        {"title": "Akashvani Bangla", "location": "KOLKATA", "state": "WEST BENGAL",
+         "link": "https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio137/hlspbaudio137_Auto.m3u8"},
+        {"title": "Akashvani Kolkata Geetanjali", "location": "KOLKATA", "state": "WEST BENGAL",
+         "link": "https://airhlspush.pc.cdn.bitgravity.com/httppush/hlspbaudio055/hlspbaudio055_Auto.m3u8"},
+        {"title": "Akashvani Kanpur", "location": "KANPUR", "state": "WEST BENGAL",      # wrong state: no pairing
+         "link": "https://air.pc.cdn.bitgravity.com/air/live/pbaudio194/playlist.m3u8"},
+    ]
+
+    def test_app_list_is_the_first_source_and_the_website_the_other(self):
+        s = self.svc(self.ROWS)
+        s.refresh("startup")
+        by = {x["name"]: x for x in s.snapshot()["stations"]}
+        b = by["Akashvani Bangla"]
+        self.assertTrue(b["url"].startswith("/hls/airhlspush.pc.cdn.bitgravity.com/"))
+        self.assertTrue(b["alt"].startswith("/hls/d3r9rhourdc02u.cloudfront.net/") or b["alt"].startswith("/hls/radio.wavespb.com/"))
+        self.assertTrue(by["Akashvani Kolkata Geetanjali"]["alt"])
+        self.assertEqual(by["Akashvani Kanpur"]["alt"], "")                    # not paired: website link only
+        self.assertTrue(by["Akashvani Kanpur"]["url"].startswith("/hls/"))
+        self.assertIn("airhlspush.pc.cdn.bitgravity.com", s.allowed_hosts())
+
+    def test_without_the_app_list_nothing_changes(self):
+        s = self.svc([])
+        s.refresh("startup")
+        self.assertTrue(all(x["alt"] == "" for x in s.snapshot()["stations"]))
+        self.assertEqual(s.allowed_hosts(), {"radio.wavespb.com", "d3r9rhourdc02u.cloudfront.net"})
+
+    def test_pairing_is_by_name_and_state_and_one_to_one(self):
+        st = [{"id": "1", "name": "Akashvani Bangla", "state": "West Bengal"},
+              {"id": "2", "name": "Akashvani Bangla", "state": "West Bengal"},
+              {"id": "3", "name": "Akashvani Odia", "state": "Odisha"}]
+        got = apk.match(st, self.ROWS)
+        self.assertEqual(len(got), 1)                                          # one link goes to one station only
+        self.assertEqual(apk.match([st[2]], self.ROWS), {})
+
+    def test_bundled_list_loads_and_only_its_own_hosts_are_accepted(self):
+        rows = apk.load_rows()
+        self.assertGreater(len(rows), 200)
+        self.assertTrue(all(r["link"].startswith("https://") for r in rows))
+        self.assertTrue(all(r["link"].split("/")[2] in apk.HOSTS for r in rows))
+        self.assertEqual(apk._https("https://evil.example/a.m3u8"), "")
+        self.assertEqual(apk._https("http://air.pc.cdn.bitgravity.com/x/playlist.m3u8"),
+                         "https://air.pc.cdn.bitgravity.com/x/playlist.m3u8")
+        self.assertEqual(apk.load_rows(self.dir / "missing.csv"), [])
 
     def test_http_stream_is_not_proxied(self):
         self.assertEqual(proxy_path("http://h.example/a.m3u8"), "")
