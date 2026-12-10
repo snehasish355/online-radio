@@ -21,7 +21,7 @@ from .mystations import MyStations, ValidationError, clean_url
 from .service import StationService
 
 mimetypes.add_type("image/webp", ".webp")          # not known to every Python build
-VERSION = "1.8"
+VERSION = "1.9"
 MAX_BODY = 1024 * 1024
 SUBSONIC_VERSION = "1.16.1"
 SUBSONIC_CALLS = ("/rest/ping.view", "/rest/getNowPlaying.view", "/rest/getArtists.view", "/rest/getAlbumList2.view")

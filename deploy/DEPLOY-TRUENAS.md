@@ -13,8 +13,8 @@ use another number on the left side of `9082:8000` in the YAML, and in `x-portal
 First build the image on the PC (Docker Desktop running), in the project folder:
 
 ```
-docker build --platform linux/amd64 -t online-radio:1.8 .
-docker save online-radio:1.8 -o online-radio-1.8.tar
+docker build --platform linux/amd64 -t online-radio:1.9 .
+docker save online-radio:1.9 -o online-radio-1.9.tar
 ```
 
 ## 1. Make the data folder
@@ -41,7 +41,7 @@ It is outside the image, so updating the app never touches it. Include it in you
 In Windows Explorer open `\\<nas>\<share>\online-radio` and drag in:
 
 ```
-online-radio-1.8.tar
+online-radio-1.9.tar
 deploy\truenas-app.yaml
 ```
 
@@ -50,13 +50,13 @@ deploy\truenas-app.yaml
 **System > Shell** on the NAS:
 
 ```
-sha256sum /mnt/tank/<share>/online-radio/online-radio-1.8.tar
-sudo docker load -i /mnt/tank/<share>/online-radio/online-radio-1.8.tar
+sha256sum /mnt/tank/<share>/online-radio/online-radio-1.9.tar
+sudo docker load -i /mnt/tank/<share>/online-radio/online-radio-1.9.tar
 sudo docker images | grep online-radio
 ```
 
-The first command must print the same value as `certutil -hashfile online-radio-1.8.tar SHA256` on the PC.
-The last must show `online-radio   1.8`.
+The first command must print the same value as `certutil -hashfile online-radio-1.9.tar SHA256` on the PC.
+The last must show `online-radio   1.9`.
 
 ## 4. Install the app
 
@@ -113,12 +113,12 @@ Your phone must also trust the certificate for audio to play without warnings. H
 ## Update to a new version
 
 ```
-docker build --platform linux/amd64 -t online-radio:1.8 .
-docker save online-radio:1.8 -o online-radio-1.8.tar
+docker build --platform linux/amd64 -t online-radio:1.9 .
+docker save online-radio:1.9 -o online-radio-1.9.tar
 ```
 
 Repeat steps 2 and 3 with the new file, then **Apps > online-radio > Edit**, change the image to
-`online-radio:1.9` and Save. Your data stays. To go back, put `1.7` in again.
+`online-radio:1.10` and Save. Your data stays. To go back, put `1.8` in again.
 
 ## Backup and restore of My Stations
 

@@ -4,7 +4,7 @@
 services:
   online-radio:
     build: .
-    image: online-radio:1.8
+    image: online-radio:1.9
     restart: unless-stopped
     user: "568:568"
     ports:
