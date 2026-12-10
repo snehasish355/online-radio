@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import apk  # noqa: E402
+from app import apk, tiles  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.mystations import MyStations, ValidationError  # noqa: E402
 from app.service import FetchError, StationService, proxy_path  # noqa: E402
@@ -195,6 +195,17 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(apk._https("http://air.pc.cdn.bitgravity.com/x/playlist.m3u8"),
                          "https://air.pc.cdn.bitgravity.com/x/playlist.m3u8")
         self.assertEqual(apk.load_rows(self.dir / "missing.csv"), [])
+
+    def test_station_tiles_replace_the_site_logo(self):
+        s = self.svc()
+        s.refresh("startup")
+        by = {x["name"]: x["logo"] for x in s.snapshot()["stations"]}
+        self.assertEqual(by["Akashvani Bangla"], "/tiles/bangla.webp")
+        self.assertEqual(by["Akashvani Kolkata Geetanjali"], "/tiles/kolkatageetanjali.webp")
+        names = tiles.available(self.cfg.static_dir)
+        self.assertGreaterEqual(len(names), 275)
+        self.assertEqual(tiles.logo_for("No Such Station", "https://x.example/a.jpg", names), "https://x.example/a.jpg")
+        self.assertEqual(tiles.available(self.dir), frozenset())
 
     def test_http_stream_is_not_proxied(self):
         self.assertEqual(proxy_path("http://h.example/a.m3u8"), "")

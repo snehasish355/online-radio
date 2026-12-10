@@ -167,6 +167,8 @@
   }
 
   /* ---------- rendering ---------- */
+  /* Dashboards load the logo from their own page, so a path on this server is sent as a full address. */
+  function absUrl(u) { try { return u ? new URL(u, location.href).href : ''; } catch (e) { return ''; } }
   function setLogo(img, st) {
     img.onerror = function () { img.onerror = null; img.src = '/icons/icon-192.png'; };
     img.src = (st && st.logo) || '/icons/icon-192.png';
@@ -268,7 +270,7 @@
     repTimer = setInterval(function () { repSend(body); }, REPORT_MS);
   }
   function repPlaying() {
-    if (S.cur) repBeat({ playerId: playerId, station: S.cur.name, song: S.np || '', logo: S.cur.logo || '', paused: false, muted: isSilent() });
+    if (S.cur) repBeat({ playerId: playerId, station: S.cur.name, song: S.np || '', logo: absUrl(S.cur.logo), paused: false, muted: isSilent() });
   }
   function repPaused() {          // stays listed, marked as paused, with the last station and song
     if (repTimer) repBeat(Object.assign({}, repBody, { paused: true }));

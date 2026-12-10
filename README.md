@@ -81,6 +81,9 @@ and back again if that one stalls too (not more often than every 15 seconds). St
 state; about 250 of 277 pair up, the rest play from the website link only. The file is not updated by the
 refresh; replace it (same columns: `id,title,location,state,language,link`) and rebuild to change it.
 
+**Station pictures.** `static/tiles/` holds a picture drawn for this app for each station (they are not the
+official AIR logos). They are matched by name; a station without one keeps the website's logo. To change a picture, replace its `.webp` file (512x512) and rebuild.
+
 **Stream proxy.** The Akashvani stream hosts send no CORS headers, so browsers cannot read their playlists
 directly. The app therefore relays them at `/hls/<host>/<path>`. It is not an open proxy: https only, GET only,
 only hosts that appear in the current list (the website's, and the two hosts of the app list). A listed host may hand a stream off to a CDN: redirects are followed
@@ -198,6 +201,7 @@ Do not expose the app to the internet (no port forwarding or public tunnel). Kee
 | `app/proxy.py` | Restricted stream relay for Akashvani streams |
 | `app/server.py`, `app/config.py` | HTTP server and settings |
 | `static/` | Web app, service worker, manifest, icons, `vendor/hls.min.js` (hls.js 1.7.4, Apache-2.0) |
+| `app/tiles.py`, `static/tiles/` | Station pictures |
 | `tests/` | Offline tests |
 | `deploy/`, `Dockerfile`, `docker-compose.yml` | Container and TrueNAS install |
 | `tools/make_icons.py` | Draws the PNG icons |

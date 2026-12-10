@@ -20,7 +20,8 @@ from .config import Config
 from .mystations import MyStations, ValidationError, clean_url
 from .service import StationService
 
-VERSION = "1.7"
+mimetypes.add_type("image/webp", ".webp")          # not known to every Python build
+VERSION = "1.8"
 MAX_BODY = 1024 * 1024
 SUBSONIC_VERSION = "1.16.1"
 SUBSONIC_CALLS = ("/rest/ping.view", "/rest/getNowPlaying.view", "/rest/getArtists.view", "/rest/getAlbumList2.view")
@@ -291,7 +292,7 @@ def make_handler(app):
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype.endswith(("json", "javascript")):
                 ctype += "; charset=utf-8"
-            long_cache = rel.startswith(("vendor/", "icons/"))
+            long_cache = rel.startswith(("vendor/", "icons/", "tiles/"))
             extra = {"Service-Worker-Allowed": "/"} if rel == "sw.js" else None
             self._headers(200, ctype, len(data), "public, max-age=86400" if long_cache else "no-cache", extra)
             if self.command != "HEAD":

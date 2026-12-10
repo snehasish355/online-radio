@@ -7,7 +7,7 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
-from . import apk
+from . import apk, tiles
 from .parser import ParseError, parse_page
 
 MAX_PAGE_BYTES = 6 * 1024 * 1024
@@ -58,6 +58,7 @@ class StationService:
         self._error = None                       # {kind, message, at} of the latest failed refresh
         self._hosts = frozenset()
         self._apk_rows = apk.load_rows() if apk_rows is None else apk_rows
+        self._tiles = tiles.available(cfg.static_dir)
         self._apk = {}                           # station id -> link from the app's channel list
         self._learned = {}                       # host -> expiry: hosts a listed host redirected to
         self._last_manual = 0.0
@@ -128,7 +129,7 @@ class StationService:
                 # The app's list is the first choice; the website's link is the other one.
                 first, other = (app, site) if app else (site, "")
                 stations.append({"id": s["id"], "name": s["name"], "state": s.get("state", ""),
-                                 "languages": s.get("languages", []), "logo": s.get("logo", ""),
+                                 "languages": s.get("languages", []), "logo": tiles.logo_for(s["name"], s.get("logo", ""), self._tiles),
                                  "url": first, "alt": other, "kind": "akashvani"})
             for s in stations:
                 s["stream"] = bool(s["url"])
